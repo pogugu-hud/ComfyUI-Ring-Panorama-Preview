@@ -5,11 +5,13 @@ import json
 import re
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import folder_paths
 import numpy as np
+import torch
 from aiohttp import web
+from comfy_execution.graph import ExecutionBlocker
 from server import PromptServer
 
 from .ring import load_ring, model_preview, strip_preview
@@ -64,8 +66,8 @@ class RingPanoramaPreview:
     CATEGORY = "image/preview"
     FUNCTION = "preview"
     OUTPUT_NODE = True
-    RETURN_TYPES = ("STRING",)
-    RETURN_NAMES = ("viewer_url",)
+    RETURN_TYPES = ("STRING", "STRING", "IMAGE", "IMAGE")
+    RETURN_NAMES = ("viewer_url", "glb_download_url", "model_image", "strip_image")
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -76,10 +78,22 @@ class RingPanoramaPreview:
                              "viewer_origin": ("STRING", {"default": ""})}}
 
     def preview(self, glb_path, preview_glb, preview_strip, download_url="", viewer_origin=""):
+        path = model_file(glb_path)
+        relative = path.relative_to(Path(folder_paths.get_output_directory()).resolve())
+        source = urlsplit(viewer_origin.strip() or download_url.strip())
+        prefix = "/api" if viewer_origin.strip() or "/api/view" in source.path else ""
+        origin = (urlunsplit((source.scheme, source.netloc, "", "", ""))
+                  if source.scheme in ("http", "https") and source.hostname else "")
+        query = urlencode({"filename": relative.name, "subfolder": "/".join(relative.parts[:-1]),
+                           "type": "output"})
+        asset_url = (download_url.strip() if download_url.strip() and not viewer_origin.strip()
+                     else f"{origin}{prefix}/view?{query}")
         pictures = []
         link = ""
+        model_image = ExecutionBlocker(None)
+        strip_image = ExecutionBlocker(None)
         if preview_glb or preview_strip:
-            pieces, images = load_ring(model_file(glb_path))
+            pieces, images = load_ring(path)
             token = uuid.uuid4().hex
             directory = preview_dir()
 
@@ -87,20 +101,19 @@ class RingPanoramaPreview:
                 name = f"{token}-{kind}.png"
                 image.save(directory / name, format="PNG")
                 pictures.append({"filename": name, "subfolder": directory.name, "type": "temp"})
+                pixels = np.array(image.convert("RGB"), dtype=np.float32) / 255.0
+                return torch.from_numpy(pixels).unsqueeze(0)
 
             if preview_strip:
                 strip = strip_preview(pieces, images)
             if preview_glb:
-                save_picture(model_preview(pieces, images), "model")
+                model_image = save_picture(model_preview(pieces, images), "model")
                 save_viewer(pieces, images, directory / (token + ".html"))
-                source = urlsplit(viewer_origin.strip() or download_url.strip())
-                prefix = "/api" if viewer_origin.strip() or "/api/view" in source.path else ""
-                route = f"{prefix}/ring-panorama/view/{token}"
-                link = (urlunsplit((source.scheme, source.netloc, route, "", ""))
-                        if source.scheme in ("http", "https") and source.hostname else route)
+                link = f"{origin}{prefix}/ring-panorama/view/{token}"
             if preview_strip:
-                save_picture(strip, "strip")
-        return {"ui": {"images": pictures, "text": [link] if link else []}, "result": (link,)}
+                strip_image = save_picture(strip, "strip")
+        return {"ui": {"images": pictures, "text": [link] if link else []},
+                "result": (link, asset_url, model_image, strip_image)}
 
 
 NODE_CLASS_MAPPINGS = {"RingPanoramaPreview": RingPanoramaPreview}
