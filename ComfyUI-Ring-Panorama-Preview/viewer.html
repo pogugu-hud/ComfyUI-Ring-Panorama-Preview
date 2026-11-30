@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GLB 环景预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#2f3743;color:#e8edf4;font:15px system-ui,sans-serif}
+canvas{width:100vw;height:100dvh;display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+aside{position:fixed;bottom:16px;left:16px;display:flex;align-items:center;gap:14px;background:#171d26e8;padding:9px 14px;border-radius:8px}
+button{font:inherit;color:inherit;background:#364252;border:0;border-radius:5px;padding:5px 10px;cursor:pointer}
+</style>
+<canvas aria-label="GLB 模型，拖动或方向键旋转，加减键缩放" tabindex="0"></canvas>
+<aside><span id="status">载入贴图…</span><button id="reset">复位</button></aside>
+<script type="application/json" id="scene">__RING_SCENE__</script>
+<script>
+"use strict";
+const canvas=document.querySelector("canvas"), statusText=document.querySelector("#status");
+async function start(){
+  const scene=JSON.parse(document.querySelector("#scene").textContent);
+  const gl=canvas.getContext("webgl",{alpha:false,antialias:true});
+  if(!gl) throw Error("此浏览器无法使用 WebGL，请查看节点内的模型预览图。");
+  function shader(type,source){
+    const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  const program=gl.createProgram();
+  gl.attachShader(program,shader(gl.VERTEX_SHADER,
+    "attribute vec3 p;attribute vec2 t;varying vec2 uv;uniform mat3 cam;uniform vec2 fit;void main(){vec3 v=cam*p;gl_Position=vec4(v.xy*fit,0.,1.);uv=t;}"));
+  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,
+    "precision mediump float;varying vec2 uv;uniform sampler2D tex;void main(){gl_FragColor=texture2D(tex,uv);}"));
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const p=gl.getAttribLocation(program,"p"),t=gl.getAttribLocation(program,"t");
+  const cam=gl.getUniformLocation(program,"cam"),fit=gl.getUniformLocation(program,"fit");
+  gl.enableVertexAttribArray(p);gl.enableVertexAttribArray(t);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  const textures=await Promise.all(scene.textures.map(async data=>{
+    const im=new Image();im.src="data:image/png;base64,"+data;await im.decode();
+    const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D,axis,gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);return tex;
+  }));
+  const vertices=[],triangles=[];
+  for(const piece of scene.pieces){
+    for(const ids of piece.indices){
+      const mid=[0,0,0],offset=vertices.length/5;
+      for(const i of ids){
+        const pos=piece.pos[i];vertices.push(...pos,...piece.uv[i]);
+        for(let j=0;j<3;j++) mid[j]+=pos[j]/3;
+      }
+      triangles.push({offset,mid,texture:textures[piece.texture]});
+    }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STATIC_DRAW);
+  gl.vertexAttribPointer(p,3,gl.FLOAT,false,20,0);gl.vertexAttribPointer(t,2,gl.FLOAT,false,20,12);
+  let yaw=.44,pitch=.42,zoom=1,frame=0;
+  function draw(){
+    frame=0;const ratio=Math.min(devicePixelRatio,2), w=Math.round(canvas.clientWidth*ratio), h=Math.round(canvas.clientHeight*ratio);
+    if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+    gl.viewport(0,0,w,h);gl.clearColor(47/255,55/255,67/255,1);gl.clear(gl.COLOR_BUFFER_BIT);
+    const s=Math.sin(yaw),c=Math.cos(yaw),v=Math.sin(pitch),u=Math.cos(pitch);
+    gl.uniformMatrix3fv(cam,false,[c,-s*v,s*u,0,u,v,-s,-c*v,c*u]);
+    gl.uniform2f(fit,zoom*.92*Math.min(1,h/w),zoom*.92*Math.min(1,w/h));
+    for(const tri of triangles)tri.z=tri.mid[0]*s*u+tri.mid[1]*v+tri.mid[2]*c*u;
+    triangles.sort((a,b)=>a.z-b.z);
+    for(const tri of triangles){gl.bindTexture(gl.TEXTURE_2D,tri.texture);gl.drawArrays(gl.TRIANGLES,tri.offset,3);}
+  }
+  function refresh(){pitch=Math.max(-1.52,Math.min(1.52,pitch));zoom=Math.max(.2,Math.min(9,zoom));if(!frame)frame=requestAnimationFrame(draw);}
+  let drag=null;
+  canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId);canvas.focus();};
+  canvas.onpointermove=e=>{if(!drag)return;yaw-=(e.clientX-drag[0])*.009;pitch+=(e.clientY-drag[1])*.009;drag=[e.clientX,e.clientY];refresh();};
+  canvas.onlostpointercapture=()=>{drag=null;};
+  canvas.addEventListener("wheel",e=>{e.preventDefault();zoom*=Math.exp(-.001*e.deltaY);refresh();},{passive:false});
+  canvas.onkeydown=e=>{
+    switch(e.key){case "ArrowLeft":yaw-=.12;break;case "ArrowRight":yaw+=.12;break;case "ArrowUp":pitch+=.1;break;case "ArrowDown":pitch-=.1;break;case "+":case "=":zoom*=1.2;break;case "-":zoom/=1.2;break;default:return;}
+    e.preventDefault();refresh();
+  };
+  document.querySelector("#reset").onclick=()=>{yaw=.44;pitch=.42;zoom=1;refresh();};
+  addEventListener("resize",refresh);statusText.textContent="拖动旋转 · 滚轮缩放";refresh();
+}
+start().catch(e=>{statusText.textContent=e.message;});
+</script></html>
