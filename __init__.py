@@ -146,37 +146,38 @@ class RingPanelDownloads:
         parent.mkdir(exist_ok=True)
         if parent.resolve().parent != root:
             raise ValueError("Bundle storage must be inside the output directory")
-        destination = parent / uuid.uuid4().hex
+        archive = parent / f"ring-panels-{uuid.uuid4().hex}.zip"
         inputs = (glb_path_1, glb_path_2, glb_path_3, glb_path_4, glb_path_5)
-        files = []
-        # Publish one consistent snapshot of all six downloads, even if upstream reuses a filename.
+        sources = []
+        labels = []
+        # Only unfinished writes live inside the private staging directory.
         with tempfile.TemporaryDirectory(dir=parent) as staging:
-            stage = Path(staging)
-            for i, value in enumerate(inputs, 1):
-                try:
-                    source = model_file(value)
-                    name = f"{i:02d}-{source.name}"
-                    target = stage / name
-                    shutil.copyfile(source, target)
-                    with target.open("rb") as handle:
-                        header = handle.read(12)
-                    if header != struct.pack("<4sII", b"glTF", 2, target.stat().st_size):
-                        raise ValueError("incomplete or invalid GLB 2.0 header")
-                except (OSError, ValueError, struct.error) as error:
-                    raise ValueError(f"glb_path_{i}: {error}") from error
-                files.append(name)
-            archive = "ring-panels.zip"
-            with zipfile.ZipFile(stage / archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
-                for name in files:
-                    bundle.write(stage / name, arcname=name)
-            stage.rename(destination)
+            staged_zip = Path(staging) / archive.name
+            with zipfile.ZipFile(staged_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
+                for i, value in enumerate(inputs, 1):
+                    try:
+                        source = model_file(value)
+                        name = f"{i:02d}-{source.name}"
+                        with source.open("rb") as model:
+                            size = source.stat().st_size
+                            if model.read(12) != struct.pack("<4sII", b"glTF", 2, size):
+                                raise ValueError("incomplete or invalid GLB 2.0 header")
+                            model.seek(0)
+                            with bundle.open(name, "w", force_zip64=size >= zipfile.ZIP64_LIMIT) as entry:
+                                shutil.copyfileobj(model, entry)
+                    except (OSError, ValueError, struct.error) as error:
+                        raise ValueError(f"glb_path_{i}: {error}") from error
+                    sources.append(source)
+                    labels.append(name)
+            staged_zip.replace(archive)
 
         links = []
-        for name in [*files, archive]:
-            query = urlencode({"filename": name, "subfolder": destination.relative_to(root).as_posix(),
+        for path in [*sources, archive]:
+            relative = path.relative_to(root)
+            query = urlencode({"filename": relative.name, "subfolder": "/".join(relative.parts[:-1]),
                                "type": "output"})
             links.append(f"{endpoint}?{query}")
-        listing = "\n\n".join(f"{name}\n{url}" for name, url in zip([*files, archive], links))
+        listing = "\n\n".join(f"{name}\n{url}" for name, url in zip([*labels, "ring-panels.zip"], links))
         return (*links, listing)
 
 
