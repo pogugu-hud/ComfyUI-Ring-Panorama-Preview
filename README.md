@@ -33,10 +33,8 @@
 
 依赖使用 ComfyUI 环境中的 NumPy、Pillow 和 aiohttp。
 
-## 五片 GLB 单独下载与 ZIP 打包
+## GLB 单片与打包下载
 
-搜索 `Ring Panel Downloads`。按片号把五个单片导出节点的 `glb_path` 接到 `glb_path_1` 至 `glb_path_5`。在 BA 的 `workbench_url` 中填写当前工作台的 HTTPS 源地址。留空时生成适用于同源 ComfyUI 的相对链接。
+将一至五个导出节点的 `download_url` 接到 `Ring Panel Downloads` 的任意输入。原来连接 `glb_path` 的工作流也能使用。每个 `panel_XX_url` 对应同号输入，直接返回上游的下载链接。空接口输出空字符串。
 
-运行后，`panel_01_url` 至 `panel_05_url` 提供单片下载，`zip_url` 提供包含五个 GLB 的压缩包。批跑时将 `all_links` 接到一个独立的 `Show Text 🐍`，每条结果就有一份带文件名的六项下载清单。
-
-每次运行将五个 GLB 和 `ring-panels.zip` 一起发布到独立的输出子目录。单片链接和 ZIP 对应同一份快照。文件名按输入顺序带 01 至 05 前缀。清理上游导出的原文件不会影响已经打包的快照。节点同时按五个独立的 3D 输出文件返回文件名和子目录，下载使用工作台原有的文件接口。
+`zip_url` 下载本次已接入的 GLB，ZIP 内的文件名带输入口编号。只接一个模型时，ZIP 里只有一个文件。`all_links` 给出这些单片和 ZIP 的下载清单，可接到 Show Text。全部留空时跳过打包。输入包含当前工作台的绝对下载链接时可以自动识别工作台地址；在 BA 中只接本地路径时请填写 `workbench_url`。
