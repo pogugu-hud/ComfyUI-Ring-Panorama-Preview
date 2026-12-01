@@ -3,7 +3,11 @@ import base64
 import io
 import json
 import re
+import shutil
+import struct
+import tempfile
 import uuid
+import zipfile
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -116,5 +120,68 @@ class RingPanoramaPreview:
                 "result": (link, asset_url, model_image, strip_image)}
 
 
-NODE_CLASS_MAPPINGS = {"RingPanoramaPreview": RingPanoramaPreview}
-NODE_DISPLAY_NAME_MAPPINGS = {"RingPanoramaPreview": "Ring Panorama Preview / 环景 GLB 与五图长条预览"}
+class RingPanelDownloads:
+    CATEGORY = "3d/export"
+    FUNCTION = "package"
+    OUTPUT_NODE = True
+    RETURN_NAMES = ("panel_01_url", "panel_02_url", "panel_03_url", "panel_04_url",
+                    "panel_05_url", "zip_url", "all_links")
+    RETURN_TYPES = ("STRING",) * len(RETURN_NAMES)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        required = {f"glb_path_{i}": ("STRING", {"forceInput": True}) for i in range(1, 6)}
+        return {"required": required, "optional": {"workbench_url": ("STRING", {"default": ""})}}
+
+    def package(self, glb_path_1, glb_path_2, glb_path_3, glb_path_4, glb_path_5, workbench_url=""):
+        base = workbench_url.strip().rstrip("/")
+        if base:
+            parts = urlsplit(base)
+            if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
+                    or parts.path or parts.query or parts.fragment):
+                raise ValueError("workbench_url must be the HTTP(S) origin of this workbench")
+        endpoint = f"{base}/api/view" if base else "/view"
+        root = Path(folder_paths.get_output_directory()).resolve()
+        parent = root / "ring-panel-downloads"
+        parent.mkdir(exist_ok=True)
+        if parent.resolve().parent != root:
+            raise ValueError("Bundle storage must be inside the output directory")
+        destination = parent / uuid.uuid4().hex
+        inputs = (glb_path_1, glb_path_2, glb_path_3, glb_path_4, glb_path_5)
+        files = []
+        # Publish one consistent snapshot of all six downloads, even if upstream reuses a filename.
+        with tempfile.TemporaryDirectory(dir=parent) as staging:
+            stage = Path(staging)
+            for i, value in enumerate(inputs, 1):
+                try:
+                    source = model_file(value)
+                    name = f"{i:02d}-{source.name}"
+                    target = stage / name
+                    shutil.copyfile(source, target)
+                    with target.open("rb") as handle:
+                        header = handle.read(12)
+                    if header != struct.pack("<4sII", b"glTF", 2, target.stat().st_size):
+                        raise ValueError("incomplete or invalid GLB 2.0 header")
+                except (OSError, ValueError, struct.error) as error:
+                    raise ValueError(f"glb_path_{i}: {error}") from error
+                files.append(name)
+            archive = "ring-panels.zip"
+            with zipfile.ZipFile(stage / archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
+                for name in files:
+                    bundle.write(stage / name, arcname=name)
+            stage.rename(destination)
+
+        links = []
+        for name in [*files, archive]:
+            query = urlencode({"filename": name, "subfolder": destination.relative_to(root).as_posix(),
+                               "type": "output"})
+            links.append(f"{endpoint}?{query}")
+        listing = "\n\n".join(f"{name}\n{url}" for name, url in zip([*files, archive], links))
+        return {"ui": {"text": links}, "result": (*links, listing)}
+
+
+NODE_CLASS_MAPPINGS = {"RingPanoramaPreview": RingPanoramaPreview, "RingPanelDownloads": RingPanelDownloads}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "RingPanoramaPreview": "Ring Panorama Preview / 环景 GLB 与五图长条预览",
+    "RingPanelDownloads": "Ring Panel Downloads / 五片 GLB 单独下载与 ZIP 打包",
+}
