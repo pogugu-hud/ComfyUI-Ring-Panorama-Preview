@@ -32,3 +32,11 @@
 模型须位于当前 ComfyUI 的输出目录。支持 GLB 2.0 中带内嵌基础色 PNG/JPEG、UV 和三角形网格的静态远景，读取场景节点变换。五图模式适用于每片对应一个图元的五片模型。模型预览按基础色与透明度显示，未实现动画、完整 PBR 光照、压缩网格或外部贴图。交互页面使用浏览器 WebGL，贴图内嵌，运行时无需第三方服务。
 
 依赖使用 ComfyUI 环境中的 NumPy、Pillow 和 aiohttp。
+
+## 五片 GLB 单独下载与 ZIP 打包
+
+搜索 `Ring Panel Downloads`。按片号把五个单片导出节点的 `glb_path` 接到 `glb_path_1` 至 `glb_path_5`。在 BA 的 `workbench_url` 中填写当前工作台的 HTTPS 源地址。留空时生成适用于同源 ComfyUI 的相对链接。
+
+运行后，`panel_01_url` 至 `panel_05_url` 提供单片下载，`zip_url` 提供包含五个 GLB 的压缩包。批跑时将 `all_links` 接到一个独立的 `Show Text 🐍`，每条结果就有一份带文件名的六项下载清单。
+
+每组文件保存到本次执行独有的输出子目录，ZIP 内按输入顺序添加 01 至 05 前缀。单独下载与解压得到的 GLB 字节相同。链接随工作台输出目录中的文件保留。
