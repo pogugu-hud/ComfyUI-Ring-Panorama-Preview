@@ -177,7 +177,7 @@ class RingPanelDownloads:
                                "type": "output"})
             links.append(f"{endpoint}?{query}")
         listing = "\n\n".join(f"{name}\n{url}" for name, url in zip([*files, archive], links))
-        return {"ui": {"text": links}, "result": (*links, listing)}
+        return (*links, listing)
 
 
 NODE_CLASS_MAPPINGS = {"RingPanoramaPreview": RingPanoramaPreview, "RingPanelDownloads": RingPanelDownloads}
