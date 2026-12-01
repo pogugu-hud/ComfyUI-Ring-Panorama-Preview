@@ -3,13 +3,12 @@ import base64
 import io
 import json
 import re
-import shutil
 import struct
 import tempfile
 import uuid
 import zipfile
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import folder_paths
 import numpy as np
@@ -130,54 +129,81 @@ class RingPanelDownloads:
 
     @classmethod
     def INPUT_TYPES(cls):
-        required = {f"glb_path_{i}": ("STRING", {"forceInput": True}) for i in range(1, 6)}
-        return {"required": required, "optional": {"workbench_url": ("STRING", {"default": ""})}}
+        slots = {f"glb_path_{i}": ("STRING", {"forceInput": True,
+                 "tooltip": "Connect an export node's download_url or glb_path."}) for i in range(1, 6)}
+        slots["workbench_url"] = ("STRING", {"default": ""})
+        return {"required": {}, "optional": slots}
 
-    def package(self, glb_path_1, glb_path_2, glb_path_3, glb_path_4, glb_path_5, workbench_url=""):
+    def package(self, glb_path_1="", glb_path_2="", glb_path_3="", glb_path_4="", glb_path_5="", workbench_url=""):
         base = workbench_url.strip().rstrip("/")
         if base:
             parts = urlsplit(base)
             if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
                     or parts.path or parts.query or parts.fragment):
                 raise ValueError("workbench_url must be the HTTP(S) origin of this workbench")
-        endpoint = f"{base}/api/view" if base else "/view"
         root = Path(folder_paths.get_output_directory()).resolve()
+        files = []
+        for slot, value in enumerate((glb_path_1, glb_path_2, glb_path_3, glb_path_4, glb_path_5)):
+            if not value or not value.strip():
+                continue
+            try:
+                value = value.strip()
+                url = urlsplit(value)
+                is_link = bool(url.scheme or url.netloc) or url.path in ("/api/view", "/view")
+                if is_link:
+                    if (url.path not in ("/api/view", "/view") or url.fragment or url.username is not None
+                            or (url.netloc and (not url.hostname or url.scheme not in ("https", "http")))):
+                        raise ValueError("Expected a ComfyUI output download_url")
+                    if url.netloc:
+                        origin = f"{url.scheme}://{url.netloc}"
+                        if base and origin != base:
+                            raise ValueError("Connect a download_url from this workbench")
+                        base = origin
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    filename, = query.get("filename", [])
+                    subfolder, = query.get("subfolder", [""])
+                    if (not filename or Path(filename).name != filename or Path(subfolder).is_absolute()
+                            or ".." in Path(subfolder).parts or query.get("type") != ["output"]):
+                        raise ValueError("Invalid GLB output link")
+                    path = model_file(str(Path(subfolder) / filename))
+                else:
+                    path = model_file(value)
+                with path.open("rb") as stream:
+                    if stream.read(12) != struct.pack("<4sII", b"glTF", 2, path.stat().st_size):
+                        raise ValueError("Incomplete or invalid GLB 2.0 header")
+                files.append((slot, path, value if is_link else ""))
+            except (OSError, ValueError, struct.error) as error:
+                raise ValueError(f"glb_path_{slot + 1}: {error}") from error
+
+        if not files:
+            return {"ui": {"3d": []}, "result": ("",) * 7}
+        endpoint = f"{base}/api/view" if base else "/view"
         parent = root / "ring-panel-downloads"
         parent.mkdir(exist_ok=True)
         if parent.resolve().parent != root:
             raise ValueError("Bundle storage must be inside the output directory")
-        inputs = (glb_path_1, glb_path_2, glb_path_3, glb_path_4, glb_path_5)
         destination = parent / uuid.uuid4().hex
         archive_name = "ring-panels.zip"
-        names = []
-        # Publish the same six-file bundle as v1, including standalone copies of all five GLBs.
+        links = [""] * 5
+        descriptors = []
+        listing = []
         with tempfile.TemporaryDirectory(dir=parent) as staging:
             ready = Path(staging) / "bundle"
             ready.mkdir()
-            for i, value in enumerate(inputs, 1):
-                try:
-                    source = model_file(value)
-                    name = f"{i:02d}-{source.name}"
-                    copy = ready / name
-                    shutil.copyfile(source, copy)
-                    with copy.open("rb") as handle:
-                        if handle.read(12) != struct.pack("<4sII", b"glTF", 2, copy.stat().st_size):
-                            raise ValueError("incomplete or invalid GLB 2.0 header")
-                except (OSError, ValueError, struct.error) as error:
-                    raise ValueError(f"glb_path_{i}: {error}") from error
-                names.append(name)
             with zipfile.ZipFile(ready / archive_name, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
-                for name in names:
-                    bundle.write(ready / name, arcname=name)
+                for slot, path, upstream_url in files:
+                    folder = path.relative_to(root).parent.as_posix()
+                    descriptor = {"filename": path.name, "subfolder": "" if folder == "." else folder, "type": "output"}
+                    descriptors.append(descriptor)
+                    links[slot] = upstream_url or f"{endpoint}?{urlencode(descriptor)}"
+                    name = f"{slot + 1:02d}-{path.name}"
+                    bundle.write(path, arcname=name)
+                    listing.append(f"{name}\n{links[slot]}")
             ready.rename(destination)
-
-        subfolder = destination.relative_to(root).as_posix()
-        files = [{"filename": name, "subfolder": subfolder, "type": "output"}
-                 for name in [*names, archive_name]]
-        links = [f"{endpoint}?{urlencode(file)}" for file in files]
-        listing = "\n\n".join(f"{file['filename']}\n{url}" for file, url in zip(files, links))
-        # Match the upstream exporter's native 3D artifact metadata without adding text-preview boxes.
-        return {"ui": {"3d": files[:5]}, "result": (*links, listing)}
+        archive = {"filename": archive_name, "subfolder": destination.relative_to(root).as_posix(), "type": "output"}
+        zip_url = f"{endpoint}?{urlencode(archive)}"
+        listing.append(f"{archive_name}\n{zip_url}")
+        return {"ui": {"3d": descriptors}, "result": (*links, zip_url, "\n\n".join(listing))}
 
 
 NODE_CLASS_MAPPINGS = {"RingPanoramaPreview": RingPanoramaPreview, "RingPanelDownloads": RingPanelDownloads}
